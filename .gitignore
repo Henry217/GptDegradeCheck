@@ -2,6 +2,9 @@
 /history.csv
 /language.txt
 
+# Local screenshots
+/screenshots/
+
 # Build output
 bin/
 obj/
