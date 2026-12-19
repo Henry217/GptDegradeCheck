@@ -8,6 +8,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
+using static GptDegradeCheck.Lang;
 
 namespace GptDegradeCheck
 {
@@ -76,7 +77,7 @@ namespace GptDegradeCheck
                 {
                     if (!reportedDown)
                     {
-                        RaiseLog($"无法连接调试端口 {_port}：{ex.GetBaseException().Message}（等待 ChatGPT 启动…）");
+                        RaiseLog(T($"Cannot reach debug port {_port}: {ex.GetBaseException().Message} (waiting for ChatGPT to start…)", $"无法连接调试端口 {_port}：{ex.GetBaseException().Message}（等待 ChatGPT 启动…）"));
                         reportedDown = true;
                     }
                 }
@@ -91,20 +92,31 @@ namespace GptDegradeCheck
         /// <summary>Experimental: ask a chatgpt.com page to call chat-requirements itself.</summary>
         public async Task<int> ActiveProbeAsync()
         {
-            var pages = _sessions.Values.Where(s => s.Url.IndexOf("chatgpt.com", StringComparison.OrdinalIgnoreCase) >= 0
-                                                 || s.Url.IndexOf("openai.com", StringComparison.OrdinalIgnoreCase) >= 0).ToList();
+            // only a same-origin page may call the API; helper iframes (e.g. cdn.platform.openai.com) are blocked by CORS
+            var pages = _sessions.Values.Where(s => IsChatOrigin(s.Url)).ToList();
             if (pages.Count == 0) pages = _sessions.Values.Where(s => s.Type == "page").ToList();
-            if (pages.Count == 0) { RaiseLog("没有可用的页面会话，无法主动检测。"); return 0; }
+            if (pages.Count == 0) { RaiseLog(T("No page session available, cannot run an active check.", "没有可用的页面会话，无法主动检测。")); return 0; }
             var page = pages[0];
-            RaiseLog($"在页面 {Short(page.Url)} 中主动请求 chat-requirements…");
+            RaiseLog(T($"Requesting chat-requirements from page {Short(page.Url)}…", $"在页面 {Short(page.Url)} 中主动请求 chat-requirements…"));
             const string js = @"(async () => {
   const base = location.origin.startsWith('http') ? '' : 'https://chatgpt.com';
   let token = null;
-  try { const s = await fetch(base + '/api/auth/session', {credentials:'include'}).then(r => r.json()); token = s && s.accessToken; } catch (e) {}
+  // right after startup the session may not be ready yet, and the anonymous endpoint rejects us with 400
+  for (let i = 0; i < 3 && !token; i++) {
+    if (i) await new Promise(r => setTimeout(r, 1500));
+    try { const s = await fetch(base + '/api/auth/session', {credentials:'include'}).then(r => r.json()); token = s && s.accessToken; } catch (e) {}
+  }
   const h = {'Content-Type':'application/json'};
   if (token) h['Authorization'] = 'Bearer ' + token;
-  const url = base + (token ? '/backend-api/sentinel/chat-requirements' : '/backend-anon/sentinel/chat-requirements');
-  const r = await fetch(url, {method:'POST', headers:h, credentials:'include', body: JSON.stringify({p: null})});
+  const root = base + (token ? '/backend-api' : '/backend-anon') + '/sentinel/chat-requirements';
+  const post = u => fetch(u, {method:'POST', headers:h, credentials:'include', body: JSON.stringify({p: null})});
+  // current API: .../prepare returns proofofwork; older servers only know the un-suffixed endpoint
+  let url = root + '/prepare';
+  let r;
+  try {
+    r = await post(url);
+    if (r.status === 404 || r.status === 405) { url = root; r = await post(url); }
+  } catch (e) { return JSON.stringify({status: 0, url: url, loggedIn: !!token, body: '' + e}); }
   return JSON.stringify({status: r.status, url: url, loggedIn: !!token, body: await r.text()});
 })()";
             try
@@ -116,25 +128,31 @@ namespace GptDegradeCheck
                 var val = Json.Path(res, "result", "value") as string;
                 if (val == null)
                 {
-                    RaiseLog("主动检测失败：" + Short(Json.Serialize(Json.Path(res, "exceptionDetails") ?? res), 300));
+                    RaiseLog(T("Active check failed: ", "主动检测失败：") + Short(Json.Serialize(Json.Path(res, "exceptionDetails") ?? res), 300));
                     return 0;
                 }
                 var obj = Json.Parse(val) as IDictionary<string, object>;
                 var status = Json.Str(obj, "status");
-                RaiseLog($"主动检测返回 HTTP {status}（{(Json.Path(obj, "loggedIn") is bool b && b ? "已登录" : "未登录")}）");
+                bool loggedIn = Json.Path(obj, "loggedIn") is bool b && b;
+                string outcome = status == "0" ? T("request failed", "请求失败") : "HTTP " + status;
+                RaiseLog(T("Active check returned ", "主动检测返回 ") + outcome + (loggedIn ? T(" (signed in)", "（已登录）") : T(" (signed out)", "（未登录）")));
                 var body = Json.Str(obj, "body");
                 PowResult pr = null;
                 try { pr = Risk.Extract(Json.Parse(body), Json.Str(obj, "url")); } catch { }
-                if (pr == null) RaiseLog("返回内容中没有 proofofwork：" + Short(body, 300) + "\r\n→ 请直接在 ChatGPT 里发一条消息，程序会自动抓取。");
+                if (pr == null) RaiseLog(T("No proofofwork in the response: ", "返回内容中没有 proofofwork：") + Short(body, 300) + T("\r\n→ Make sure ChatGPT is signed in and try again in a few seconds, or just send a message in ChatGPT and it will be captured automatically.", "\r\n→ 请确认 ChatGPT 已登录，稍等几秒再试；或者直接在 ChatGPT 里发一条消息，程序会自动抓取。"));
                 // A successful response is also captured by the Network listener, so no RaiseResult here.
                 return pr != null ? 1 : 0;
             }
             catch (Exception ex)
             {
-                RaiseLog("主动检测异常：" + ex.GetBaseException().Message);
+                RaiseLog(T("Active check error: ", "主动检测异常：") + ex.GetBaseException().Message);
                 return 0;
             }
         }
+
+        static bool IsChatOrigin(string url) =>
+            Uri.TryCreate(url, UriKind.Absolute, out var u) && u.Scheme == "https"
+            && (u.Host.Equals("chatgpt.com", StringComparison.OrdinalIgnoreCase) || u.Host.Equals("chat.openai.com", StringComparison.OrdinalIgnoreCase));
 
         internal static string Short(string s, int n = 80) =>
             s == null ? "" : (s.Length <= n ? s : s.Substring(0, n) + "…");
@@ -170,14 +188,14 @@ namespace GptDegradeCheck
                 _ws.Options.Proxy = null; // bypass Clash / system proxy for the local DevTools socket
                 await _ws.ConnectAsync(new Uri(WsUrl), ct).ConfigureAwait(false);
                 var recv = ReceiveLoop(ct);
-                _owner.RaiseLog($"已附加 [{Type}] {CdpMonitor.Short(Url)}");
+                _owner.RaiseLog(T($"Attached [{Type}] {CdpMonitor.Short(Url)}", $"已附加 [{Type}] {CdpMonitor.Short(Url)}"));
                 _owner.RaiseSessionCount();
                 await EnableOn(null).ConfigureAwait(false);
                 await recv.ConfigureAwait(false);
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
-                _owner.RaiseLog($"会话 [{Type}] {CdpMonitor.Short(Url)} 断开：{ex.GetBaseException().Message}");
+                _owner.RaiseLog(T($"Session [{Type}] {CdpMonitor.Short(Url)} disconnected: {ex.GetBaseException().Message}", $"会话 [{Type}] {CdpMonitor.Short(Url)} 断开：{ex.GetBaseException().Message}"));
             }
             catch { }
         }
@@ -214,7 +232,7 @@ namespace GptDegradeCheck
             finally { _sendLock.Release(); }
             var done = await Task.WhenAny(tcs.Task, Task.Delay(30000)).ConfigureAwait(false);
             _pending.TryRemove(id, out _);
-            if (done != tcs.Task) throw new TimeoutException(method + " 超时");
+            if (done != tcs.Task) throw new TimeoutException(method + T(" timed out", " 超时"));
             return await tcs.Task.ConfigureAwait(false);
         }
 
@@ -263,7 +281,7 @@ namespace GptDegradeCheck
                     {
                         string child = Json.Str(p, "sessionId");
                         var info = Json.Path(p, "targetInfo") as IDictionary<string, object>;
-                        _owner.RaiseLog($"  └ 附加子目标 [{Json.Str(info, "type")}] {CdpMonitor.Short(Json.Str(info, "url"))}");
+                        _owner.RaiseLog(T($"  └ Attached child target [{Json.Str(info, "type")}] {CdpMonitor.Short(Json.Str(info, "url"))}", $"  └ 附加子目标 [{Json.Str(info, "type")}] {CdpMonitor.Short(Json.Str(info, "url"))}"));
                         if (child != null) await EnableOn(child).ConfigureAwait(false);
                         break;
                     }
@@ -274,7 +292,7 @@ namespace GptDegradeCheck
                         if (IsTarget(url) && verb != "OPTIONS")
                         {
                             _tracked[K(Json.Str(p, "requestId"))] = url;
-                            _owner.RaiseLog("捕获请求 " + verb + " " + url);
+                            _owner.RaiseLog(T("Captured request ", "捕获请求 ") + verb + " " + url);
                         }
                         if (Json.Str(p, "type") == "Document" && url != null) Url = url;
                         break;
@@ -285,7 +303,7 @@ namespace GptDegradeCheck
                         string rid = K(Json.Str(p, "requestId"));
                         if (IsTarget(url) && !_tracked.ContainsKey(rid)) _tracked[rid] = url;
                         if (_tracked.ContainsKey(rid))
-                            _owner.RaiseLog("响应 HTTP " + Json.Str((IDictionary<string, object>)Json.Path(p, "response"), "status"));
+                            _owner.RaiseLog(T("Response HTTP ", "响应 HTTP ") + Json.Str((IDictionary<string, object>)Json.Path(p, "response"), "status"));
                         break;
                     }
                     case "Network.loadingFinished":
@@ -298,24 +316,24 @@ namespace GptDegradeCheck
                             text = Encoding.UTF8.GetString(Convert.FromBase64String(text));
                         object parsed;
                         try { parsed = Json.Parse(text); }
-                        catch { _owner.RaiseLog("响应不是 JSON：" + CdpMonitor.Short(text, 200)); break; }
+                        catch { _owner.RaiseLog(T("Response is not JSON: ", "响应不是 JSON：") + CdpMonitor.Short(text, 200)); break; }
                         var pr = Risk.Extract(parsed, url);
-                        if (pr == null) { _owner.RaiseLog("响应中未找到 proofofwork 字段：" + CdpMonitor.Short(text, 300)); break; }
-                        pr.Source = "调试端口";
+                        if (pr == null) { _owner.RaiseLog(T("No proofofwork field in the response: ", "响应中未找到 proofofwork 字段：") + CdpMonitor.Short(text, 300)); break; }
+                        pr.Source = T("Debug port", "调试端口");
                         _owner.RaiseResult(pr);
                         break;
                     }
                     case "Network.loadingFailed":
                     {
                         if (_tracked.TryRemove(K(Json.Str(p, "requestId")), out var url))
-                            _owner.RaiseLog("请求失败 " + url + "：" + Json.Str(p, "errorText"));
+                            _owner.RaiseLog(T("Request failed ", "请求失败 ") + url + T(": ", "：") + Json.Str(p, "errorText"));
                         break;
                     }
                 }
             }
             catch (Exception ex)
             {
-                _owner.RaiseLog("处理事件出错：" + ex.GetBaseException().Message);
+                _owner.RaiseLog(T("Error while handling event: ", "处理事件出错：") + ex.GetBaseException().Message);
             }
         }
 

@@ -1,0 +1,8 @@
+# Local data written by the program
+/history.csv
+/language.txt
+
+# Build output
+bin/
+obj/
+/dist/

@@ -12,6 +12,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Win32;
+using static GptDegradeCheck.Lang;
 
 namespace GptDegradeCheck
 {
@@ -47,7 +48,7 @@ namespace GptDegradeCheck
         {
             _listener.Start();
             Task.Run(AcceptLoop);
-            Log?.Invoke($"本地代理已启动 127.0.0.1:{Port}，上游：{(UpstreamHost == null ? "直连" : UpstreamHost + ":" + UpstreamPort)}");
+            Log?.Invoke(T($"Local proxy started on 127.0.0.1:{Port}, upstream: {(UpstreamHost == null ? "direct" : UpstreamHost + ":" + UpstreamPort)}", $"本地代理已启动 127.0.0.1:{Port}，上游：{(UpstreamHost == null ? "直连" : UpstreamHost + ":" + UpstreamPort)}"));
         }
 
         public static bool IsInterceptHost(string host)
@@ -167,7 +168,7 @@ namespace GptDegradeCheck
                 {
                     // client or server went away; report the first few problems for diagnosis
                     if (Interlocked.Increment(ref _errCount) <= 15)
-                        Log?.Invoke("[代理] 连接出错：" + ex.GetBaseException().GetType().Name + " " + ex.GetBaseException().Message);
+                        Log?.Invoke(T("[proxy] Connection error: ", "[代理] 连接出错：") + ex.GetBaseException().GetType().Name + " " + ex.GetBaseException().Message);
                 }
             }
         }
@@ -180,7 +181,7 @@ namespace GptDegradeCheck
             {
                 await ssl.AuthenticateAsServerAsync(CertFor(host), false, SslProtocols.None, false).ConfigureAwait(false);
                 if (Interlocked.Increment(ref _mitmCount) == 1)
-                    Log?.Invoke($"本地代理已成功解密 {host} 的连接（证书握手正常）");
+                    Log?.Invoke(T($"Local proxy decrypted a connection to {host} (certificate handshake OK)", $"本地代理已成功解密 {host} 的连接（证书握手正常）"));
 
                 // one request per decrypted connection; we force "Connection: close" upstream
                 var head = await ReadHead(ssl).ConfigureAwait(false);
@@ -193,7 +194,7 @@ namespace GptDegradeCheck
                                 && !parts[0].Equals("OPTIONS", StringComparison.OrdinalIgnoreCase);
 
                 string text = isUpgrade ? head.Text : ForceClose(head.Text, isTarget);
-                if (isTarget) Log?.Invoke($"[代理] 捕获请求 {parts[0]} https://{host}{path}");
+                if (isTarget) Log?.Invoke(T($"[proxy] Captured request {parts[0]} https://{host}{path}", $"[代理] 捕获请求 {parts[0]} https://{host}{path}"));
 
                 using (var up = await OpenUpstream(host, 443).ConfigureAwait(false))
                 using (var us = new SslStream(up.GetStream(), false, (a, b, c, e) => !ValidateUpstream || e == SslPolicyErrors.None))
@@ -216,25 +217,25 @@ namespace GptDegradeCheck
             try
             {
                 int sep = IndexOf(data, new byte[] { 13, 10, 13, 10 });
-                if (sep < 0) { Log?.Invoke("[代理] 响应不完整"); return; }
+                if (sep < 0) { Log?.Invoke(T("[proxy] Incomplete response", "[代理] 响应不完整")); return; }
                 string headText = Encoding.ASCII.GetString(data, 0, sep);
                 byte[] body = new byte[data.Length - sep - 4];
                 Buffer.BlockCopy(data, sep + 4, body, 0, body.Length);
                 string status = headText.Split(new[] { "\r\n" }, StringSplitOptions.None)[0];
-                Log?.Invoke("[代理] 响应 " + status);
+                Log?.Invoke(T("[proxy] Response ", "[代理] 响应 ") + status);
                 if (HeaderValue(headText, "transfer-encoding")?.IndexOf("chunked", StringComparison.OrdinalIgnoreCase) >= 0)
                     body = Dechunk(body);
                 string enc = HeaderValue(headText, "content-encoding")?.Trim().ToLowerInvariant();
                 if (enc == "gzip") body = Inflate(new GZipStream(new MemoryStream(body), CompressionMode.Decompress));
                 else if (enc == "deflate") body = Inflate(new DeflateStream(new MemoryStream(body), CompressionMode.Decompress));
-                else if (!string.IsNullOrEmpty(enc) && enc != "identity") { Log?.Invoke("[代理] 无法解码的压缩格式：" + enc); return; }
+                else if (!string.IsNullOrEmpty(enc) && enc != "identity") { Log?.Invoke(T("[proxy] Unsupported compression: ", "[代理] 无法解码的压缩格式：") + enc); return; }
                 string json = Encoding.UTF8.GetString(body);
                 var pr = Risk.Extract(Json.Parse(json), url);
-                if (pr == null) { Log?.Invoke("[代理] 响应中未找到 proofofwork：" + CdpMonitor.Short(json, 300)); return; }
-                pr.Source = "本地代理";
+                if (pr == null) { Log?.Invoke(T("[proxy] No proofofwork in the response: ", "[代理] 响应中未找到 proofofwork：") + CdpMonitor.Short(json, 300)); return; }
+                pr.Source = T("Local proxy", "本地代理");
                 Result?.Invoke(pr);
             }
-            catch (Exception ex) { Log?.Invoke("[代理] 解析响应失败：" + ex.Message); }
+            catch (Exception ex) { Log?.Invoke(T("[proxy] Failed to parse the response: ", "[代理] 解析响应失败：") + ex.Message); }
         }
 
         // ---------- helpers ----------
@@ -250,7 +251,7 @@ namespace GptDegradeCheck
             if (resp == null || !(resp.Text.StartsWith("HTTP/1.1 200") || resp.Text.StartsWith("HTTP/1.0 200")))
             {
                 c.Dispose();
-                throw new IOException("上游代理拒绝 CONNECT " + host + "：" + (resp?.Text.Split('\r')[0] ?? "无响应"));
+                throw new IOException(T("Upstream proxy refused CONNECT ", "上游代理拒绝 CONNECT ") + host + T(": ", "：") + (resp?.Text.Split('\r')[0] ?? T("no response", "无响应")));
             }
             return c;
         }

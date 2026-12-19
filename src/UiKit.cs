@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
+using static GptDegradeCheck.Lang;
 
 namespace GptDegradeCheck
 {
@@ -509,10 +510,10 @@ namespace GptDegradeCheck
         readonly Font _f = Theme.F(9.5f), _fb = Theme.F(9f, FontStyle.Bold);
         static readonly (Color, string, string, string)[] Rows =
         {
-            (Theme.Ok, "≥5 位", "如 0x0fffff、0x20000", "极低风险，正常"),
-            (Theme.Low, "4 位", "0x1000 ~ 0xffff", "低风险，基本正常"),
-            (Theme.Warn, "3 位", "0x100 ~ 0xfff", "中风险，可能降智"),
-            (Theme.Danger, "≤2 位", "0xff 及以下", "高风险，大概率降智"),
+            (Theme.Ok, T("≥5 digits", "≥5 位"), T("e.g. 0x0fffff, 0x20000", "如 0x0fffff、0x20000"), T("Very low risk, normal", "极低风险，正常")),
+            (Theme.Low, T("4 digits", "4 位"), "0x1000 ~ 0xffff", T("Low risk, mostly normal", "低风险，基本正常")),
+            (Theme.Warn, T("3 digits", "3 位"), "0x100 ~ 0xfff", T("Medium risk, possibly degraded", "中风险，可能降智")),
+            (Theme.Danger, T("≤2 digits", "≤2 位"), T("0xff and below", "0xff 及以下"), T("High risk, likely degraded", "高风险，大概率降智")),
         };
 
         public LevelLegend()

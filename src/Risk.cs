@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Drawing;
+using static GptDegradeCheck.Lang;
 
 namespace GptDegradeCheck
 {
@@ -50,13 +51,16 @@ namespace GptDegradeCheck
         {
             switch (r)
             {
-                case RiskLevel.VeryLow: return "极低风险：正常，未降智";
-                case RiskLevel.Low: return "低风险：基本正常，建议继续观察";
-                case RiskLevel.Medium: return "中风险：可能已被降智";
-                case RiskLevel.High: return "高风险：大概率已被降智（建议更换 IP / 节点）";
-                default: return "未知";
+                case RiskLevel.VeryLow: return T("Very low risk: normal, not degraded", "极低风险：正常，未降智");
+                case RiskLevel.Low: return T("Low risk: mostly normal, keep an eye on it", "低风险：基本正常，建议继续观察");
+                case RiskLevel.Medium: return T("Medium risk: possibly degraded", "中风险：可能已被降智");
+                case RiskLevel.High: return T("High risk: likely degraded (try another IP / node)", "高风险：大概率已被降智（建议更换 IP / 节点）");
+                default: return T("Unknown", "未知");
             }
         }
+
+        /// <summary>Short level name: the part of Describe() before the colon.</summary>
+        public static string Name(RiskLevel r) => Describe(r).Split(':', '：')[0];
 
         public static Color ColorOf(RiskLevel r)
         {

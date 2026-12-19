@@ -6,6 +6,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Microsoft.Win32;
+using static GptDegradeCheck.Lang;
 
 namespace GptDegradeCheck
 {
@@ -25,15 +26,17 @@ namespace GptDegradeCheck
         {
             var list = new List<ChatGptInstall>();
 
-            // 1) Microsoft Store / MSIX package
+            // 1) Microsoft Store / MSIX package. Newer builds ship ChatGPT.exe inside the "OpenAI.Codex"
+            //    package, so match on the executable name instead of relying on the package name alone.
             try
             {
                 const string ps =
                     "$ErrorActionPreference='SilentlyContinue';" +
-                    "Get-AppxPackage | Where-Object { $_.Name -like '*ChatGPT*' } | ForEach-Object {" +
+                    "Get-AppxPackage | Where-Object { $_.Name -like '*ChatGPT*' -or $_.Name -like 'OpenAI.*' } | ForEach-Object {" +
                     " $p=$_; $m=Get-AppxPackageManifest $p;" +
                     " foreach($a in $m.Package.Applications.Application){" +
-                    "  $exe = if($a.Executable){ Join-Path $p.InstallLocation $a.Executable } else { '' };" +
+                    "  if(-not $a.Executable -or (Split-Path $a.Executable -Leaf) -ne 'ChatGPT.exe'){ continue };" +
+                    "  $exe = Join-Path $p.InstallLocation $a.Executable;" +
                     "  Write-Output ($p.PackageFamilyName + '!' + $a.Id + '|' + $exe + '|' + $p.Version) } }";
                 string encoded = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes("[Console]::OutputEncoding=[Text.Encoding]::UTF8;" + ps));
                 var psi = new ProcessStartInfo("powershell.exe",
@@ -57,12 +60,12 @@ namespace GptDegradeCheck
                         {
                             Aumid = parts[0].Trim(),
                             ExePath = parts[1].Trim(),
-                            Display = "商店版 " + (parts.Length > 2 ? parts[2].Trim() + "  " : "") + parts[0].Trim(),
+                            Display = T("Store app ", "商店版 ") + (parts.Length > 2 ? parts[2].Trim() + "  " : "") + parts[0].Trim(),
                         });
                     }
                 }
             }
-            catch (Exception ex) { log?.Invoke("查询商店应用失败：" + ex.Message); }
+            catch (Exception ex) { log?.Invoke(T("Failed to query Store apps: ", "查询商店应用失败：") + ex.Message); }
 
             // 2) Classic installer locations
             var candidates = new[]
@@ -73,7 +76,7 @@ namespace GptDegradeCheck
             };
             foreach (var c in candidates)
                 if (File.Exists(c) && !list.Any(i => string.Equals(i.ExePath, c, StringComparison.OrdinalIgnoreCase)))
-                    list.Add(new ChatGptInstall { ExePath = c, Display = "本地安装 " + c });
+                    list.Add(new ChatGptInstall { ExePath = c, Display = T("Installed ", "本地安装 ") + c });
 
             return list;
         }
@@ -85,7 +88,7 @@ namespace GptDegradeCheck
         {
             var procs = RunningProcesses();
             if (procs.Length == 0) return;
-            log?.Invoke($"正在关闭 {procs.Length} 个 ChatGPT 进程…");
+            log?.Invoke(T($"Closing {procs.Length} ChatGPT process(es)…", $"正在关闭 {procs.Length} 个 ChatGPT 进程…"));
             foreach (var p in procs)
             {
                 try { p.Kill(); } catch { }
@@ -103,20 +106,20 @@ namespace GptDegradeCheck
                 {
                     var mgr = (IApplicationActivationManager)new ApplicationActivationManager();
                     mgr.ActivateApplication(inst.Aumid, args, ActivateOptions.None, out uint pid);
-                    log?.Invoke($"已通过商店应用激活启动 ChatGPT（PID {pid}）");
+                    log?.Invoke(T($"Started ChatGPT through Store app activation (PID {pid})", $"已通过商店应用激活启动 ChatGPT（PID {pid}）"));
                     return;
                 }
                 catch (Exception ex)
                 {
-                    log?.Invoke("通过 AUMID 启动失败：" + ex.Message + "，尝试直接运行 exe…");
+                    log?.Invoke(T("Launch by AUMID failed: ", "通过 AUMID 启动失败：") + ex.Message + T(", trying to run the exe directly…", "，尝试直接运行 exe…"));
                 }
             }
             if (string.IsNullOrEmpty(inst.ExePath) || !File.Exists(inst.ExePath))
-                throw new InvalidOperationException("找不到 ChatGPT 可执行文件");
+                throw new InvalidOperationException(T("ChatGPT executable not found", "找不到 ChatGPT 可执行文件"));
             var psi = new ProcessStartInfo(inst.ExePath, args) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(inst.ExePath) };
             psi.EnvironmentVariables["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = args;
             Process.Start(psi);
-            log?.Invoke("已启动 " + inst.ExePath);
+            log?.Invoke(T("Started ", "已启动 ") + inst.ExePath);
         }
 
         /// <summary>Guess whether the app is Electron or WebView2 by looking at files next to the exe.</summary>
@@ -124,18 +127,18 @@ namespace GptDegradeCheck
         {
             try
             {
-                if (string.IsNullOrEmpty(inst.ExePath)) return "未知";
+                if (string.IsNullOrEmpty(inst.ExePath)) return T("Unknown", "未知");
                 string dir = Path.GetDirectoryName(inst.ExePath);
-                if (!Directory.Exists(dir)) return "未知（无法读取安装目录）";
+                if (!Directory.Exists(dir)) return T("Unknown (cannot read the install folder)", "未知（无法读取安装目录）");
                 bool asar = File.Exists(Path.Combine(dir, "resources", "app.asar")) || Directory.Exists(Path.Combine(dir, "resources", "app"));
                 bool pak = File.Exists(Path.Combine(dir, "chrome_100_percent.pak")) || File.Exists(Path.Combine(dir, "resources.pak"));
                 bool wv2 = Directory.GetFiles(dir, "WebView2Loader.dll", SearchOption.AllDirectories).Length > 0
                         || Directory.GetFiles(dir, "Microsoft.Web.WebView2*.dll", SearchOption.AllDirectories).Length > 0;
                 if (asar || pak) return "Electron";
                 if (wv2) return "WebView2";
-                return "未知（既不像 Electron 也不像 WebView2）";
+                return T("Unknown (neither Electron nor WebView2)", "未知（既不像 Electron 也不像 WebView2）");
             }
-            catch (Exception ex) { return "未知（" + ex.Message + "）"; }
+            catch (Exception ex) { return T("Unknown (", "未知（") + ex.Message + T(")", "）"); }
         }
 
         /// <summary>Command lines of running ChatGPT processes (to verify our switches arrived).</summary>
@@ -165,13 +168,13 @@ namespace GptDegradeCheck
                 using (var k = Registry.CurrentUser.CreateSubKey(Wv2PolicyKey))
                 {
                     k.SetValue(exeName, args, RegistryValueKind.String);
-                    log?.Invoke("已写入 WebView2 启动参数策略（用于 WebView2 版 ChatGPT，退出时自动清除）");
+                    log?.Invoke(T("WebView2 browser-arguments policy written (for WebView2 builds of ChatGPT; removed automatically)", "已写入 WebView2 启动参数策略（用于 WebView2 版 ChatGPT，退出时自动清除）"));
                     return () => { try { using (var k2 = Registry.CurrentUser.OpenSubKey(Wv2PolicyKey, true)) k2?.DeleteValue(exeName, false); } catch { } };
                 }
             }
             catch (Exception ex)
             {
-                log?.Invoke("写入 WebView2 策略失败（" + ex.Message + "），改用用户环境变量");
+                log?.Invoke(T("Failed to write the WebView2 policy (", "写入 WebView2 策略失败（") + ex.Message + T("), using a user environment variable instead", "），改用用户环境变量"));
             }
             try
             {
@@ -195,7 +198,7 @@ namespace GptDegradeCheck
                     };
                 }
             }
-            catch (Exception ex) { log?.Invoke("设置环境变量失败：" + ex.Message); return () => { }; }
+            catch (Exception ex) { log?.Invoke(T("Failed to set the environment variable: ", "设置环境变量失败：") + ex.Message); return () => { }; }
         }
 
         static void BroadcastEnv()
